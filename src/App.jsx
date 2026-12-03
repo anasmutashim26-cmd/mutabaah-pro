@@ -16,6 +16,7 @@ import {
 } from './services/googleDrive';
 
 const GOOGLE_CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID || '';
+const PESANTREN_NAME = 'Pesantren Bina Salam Hidayatullah';
 
 const PREDIKAT_OPTIONS = [
   { label: 'Mumtaz (Sangat Lancar)', value: 'Mumtaz', badge: 'bg-emerald-100 text-emerald-800 border-emerald-200' },
@@ -32,7 +33,7 @@ export default function App() {
   const [authError, setAuthError] = useState('');
   const [authForm, setAuthForm] = useState({
     name: '',
-    institution: '',
+    institution: PESANTREN_NAME,
     email: '',
     password: ''
   });
@@ -86,8 +87,9 @@ export default function App() {
     const savedSession = localStorage.getItem('mutabaah_active_session');
     if (savedSession) {
       const parsedUser = JSON.parse(savedSession);
-      setCurrentUser(parsedUser);
-      loadLocalUserData(parsedUser.email);
+      const updatedUser = { ...parsedUser, institution: parsedUser.institution || PESANTREN_NAME };
+      setCurrentUser(updatedUser);
+      loadLocalUserData(updatedUser.email);
     }
   }, []);
 
@@ -123,8 +125,9 @@ export default function App() {
 
   const persistData = async (updatedStudents, updatedRecords) => {
     if (!currentUser) return;
+    const institutionLabel = currentUser.institution || PESANTREN_NAME;
     const payload = {
-      institution: currentUser.institution,
+      institution: institutionLabel,
       musyrif: currentUser.name,
       email: currentUser.email,
       updatedAt: new Date().toISOString(),
@@ -156,7 +159,7 @@ export default function App() {
     const cleanEmail = authForm.email.toLowerCase().trim();
 
     if (authMode === 'register') {
-      if (!authForm.name.trim() || !authForm.institution.trim() || !cleanEmail || !authForm.password) {
+      if (!authForm.name.trim() || !cleanEmail || !authForm.password) {
         setAuthError('Harap lengkapi seluruh kolom pendaftaran.');
         return;
       }
@@ -172,7 +175,7 @@ export default function App() {
       const newUser = {
         id: Date.now().toString(),
         name: authForm.name.trim(),
-        institution: authForm.institution.trim(),
+        institution: authForm.institution.trim() || PESANTREN_NAME,
         email: cleanEmail,
         password: authForm.password
       };
@@ -190,9 +193,13 @@ export default function App() {
         setAuthError('Email atau kata sandi tidak sesuai.');
         return;
       }
-      localStorage.setItem('mutabaah_active_session', JSON.stringify(matched));
-      setCurrentUser(matched);
-      loadLocalUserData(matched.email);
+      const userWithInstitution = {
+        ...matched,
+        institution: matched.institution || PESANTREN_NAME
+      };
+      localStorage.setItem('mutabaah_active_session', JSON.stringify(userWithInstitution));
+      setCurrentUser(userWithInstitution);
+      loadLocalUserData(userWithInstitution.email);
     }
   };
 
@@ -203,7 +210,7 @@ export default function App() {
     setDriveUser(null);
     setDriveFileId(null);
     setSyncStatus('disconnected');
-    setAuthForm({ name: '', institution: '', email: '', password: '' });
+    setAuthForm({ name: '', institution: PESANTREN_NAME, email: '', password: '' });
   };
 
   // --- HANDLER GOOGLE DRIVE ---
@@ -227,6 +234,7 @@ export default function App() {
       const profile = await fetchUserProfile(accessToken);
       setDriveUser(profile);
 
+      const institutionLabel = currentUser.institution || PESANTREN_NAME;
       const existingFile = await findDatabaseFile(accessToken);
       if (existingFile) {
         setDriveFileId(existingFile.id);
@@ -238,7 +246,7 @@ export default function App() {
           localStorage.setItem(getStorageKey(currentUser.email), JSON.stringify(cloudData));
         } else {
           await saveDatabaseToDrive(accessToken, existingFile.id, {
-            institution: currentUser.institution,
+            institution: institutionLabel,
             musyrif: currentUser.name,
             email: currentUser.email,
             updatedAt: new Date().toISOString(),
@@ -248,7 +256,7 @@ export default function App() {
         }
       } else {
         const created = await createDatabaseInDrive(accessToken, {
-          institution: currentUser.institution,
+          institution: institutionLabel,
           musyrif: currentUser.name,
           email: currentUser.email,
           updatedAt: new Date().toISOString(),
@@ -378,6 +386,7 @@ export default function App() {
     const studentRecs = records.filter((r) => r.studentId === student.id).slice(0, 5);
     const phone = (student.waliPhone || '').replace(/[^0-9]/g, '');
     const formattedPhone = phone.startsWith('0') ? '62' + phone.slice(1) : phone;
+    const institutionLabel = currentUser.institution || PESANTREN_NAME;
 
     let teksSetoran = studentRecs.length > 0
       ? studentRecs
@@ -389,14 +398,14 @@ export default function App() {
       : '_Belum ada catatan setoran terbaru._';
 
     const message = `*LAPORAN MUTABA'AH HAFALAN SANTRI*
-*${currentUser.institution}*
+*${institutionLabel.toUpperCase()}*
 
 Assalamu'alaikum Warahmatullahi Wabarakatuh,
 Bapak/Ibu *${student.waliName || 'Wali Santri'}*, berikut laporan perkembangan tahfidz ananda:
 
-• *Nama Santri:* ${student.name}
-• *Halaqah:* ${student.halaqah}
-• *Capaian Juz:* ${student.completedJuz} / ${student.targetJuz} Juz
+- *Nama Santri:* ${student.name}
+- *Halaqah:* ${student.halaqah}
+- *Capaian Juz:* ${student.completedJuz} / ${student.targetJuz} Juz
 
 *Riwayat Setoran Terakhir:*
 ${teksSetoran}
@@ -443,10 +452,13 @@ _Musyrif: ${currentUser.name}_`;
             <div className="absolute -left-16 -bottom-16 w-64 h-64 bg-emerald-400/10 rounded-full blur-3xl" />
 
             <div className="relative z-10">
-              <div className="inline-flex items-center gap-2.5 px-3.5 py-1.5 rounded-full bg-emerald-800/80 border border-emerald-700/60 text-amber-300 text-xs font-semibold tracking-wide mb-6">
+              <div className="inline-flex items-center gap-2.5 px-3.5 py-1.5 rounded-full bg-emerald-800/80 border border-emerald-700/60 text-amber-300 text-xs font-semibold tracking-wide mb-5">
                 <Sparkles className="w-3.5 h-3.5" />
                 SISTEM TAHFIDZ DIGITAL
               </div>
+              <p className="text-amber-300 font-bold text-sm uppercase tracking-wider mb-1">
+                {PESANTREN_NAME}
+              </p>
               <h1 className="text-3xl font-bold tracking-tight leading-snug mb-3">
                 Mutaba'ah Hafalan <span className="text-amber-400">Pro</span>
               </h1>
@@ -482,7 +494,7 @@ _Musyrif: ${currentUser.name}_`;
             </div>
 
             <div className="relative z-10 pt-6 border-t border-emerald-800/60 flex items-center justify-between text-xs text-emerald-300/70">
-              <span>Versi 2.0 • Cloud Drive Sync</span>
+              <span>{PESANTREN_NAME}</span>
               <span className="font-['Amiri'] text-base text-amber-300/90">خَيْرُكُمْ مَنْ تَعَلَّمَ الْقُرْآنَ</span>
             </div>
           </div>
@@ -516,8 +528,11 @@ _Musyrif: ${currentUser.name}_`;
               </div>
 
               <div className="mb-6">
+                <p className="text-xs font-bold text-emerald-800 uppercase tracking-wider mb-1">
+                  {PESANTREN_NAME}
+                </p>
                 <h2 className="text-2xl font-bold text-slate-900">
-                  {authMode === 'login' ? 'Ahlan wa Sahlan Kembali' : 'Buat Akun Musyrif / Lembaga'}
+                  {authMode === 'login' ? 'Ahlan wa Sahlan Kembali' : 'Buat Akun Musyrif / Pengampu'}
                 </h2>
                 <p className="text-sm text-slate-500 mt-1">
                   {authMode === 'login'
@@ -554,17 +569,16 @@ _Musyrif: ${currentUser.name}_`;
 
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">
-                        Nama Pesantren / Rumah Tahfidz
+                        Nama Pesantren / Lembaga
                       </label>
                       <div className="relative">
                         <Building2 className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
                         <input
                           type="text"
                           required
-                          placeholder="Contoh: Rumah Tahfidz Al-Furqan"
                           value={authForm.institution}
                           onChange={(e) => setAuthForm({ ...authForm, institution: e.target.value })}
-                          className="w-full pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:bg-white transition"
+                          className="w-full pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-600 focus:bg-white transition"
                         />
                       </div>
                     </div>
@@ -643,14 +657,16 @@ _Musyrif: ${currentUser.name}_`;
       <header className="bg-emerald-950 text-white sticky top-0 z-30 shadow-md border-b border-emerald-800/60">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-amber-400 to-amber-600 flex items-center justify-center text-emerald-950 font-bold shadow-inner">
+            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-amber-400 to-amber-600 flex items-center justify-center text-emerald-950 font-bold shadow-inner shrink-0">
               <BookOpen className="w-5 h-5" />
             </div>
             <div>
-              <h1 className="font-bold text-base sm:text-lg leading-tight tracking-tight">
-                {currentUser.institution}
+              <h1 className="font-bold text-sm sm:text-lg leading-tight tracking-tight text-white">
+                {PESANTREN_NAME}
               </h1>
-              <p className="text-xs text-emerald-300/80">Musyrif: {currentUser.name}</p>
+              <p className="text-xs text-emerald-300/85">
+                Mutaba'ah Tahfidz • Musyrif: {currentUser.name}
+              </p>
             </div>
           </div>
 
@@ -755,7 +771,7 @@ _Musyrif: ${currentUser.name}_`;
               <div className="p-5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="font-bold text-slate-900">Riwayat Setoran Mutaba'ah Terbaru</h2>
-                  <p className="text-xs text-slate-500">Catatan setoran hafalan yang masuk terakhir</p>
+                  <p className="text-xs text-slate-500">{PESANTREN_NAME} • Catatan setoran hafalan terakhir</p>
                 </div>
                 <div className="flex gap-2">
                   <button
@@ -823,7 +839,7 @@ _Musyrif: ${currentUser.name}_`;
         {activeTab === 'setoran' && (
           <div className="max-w-2xl mx-auto bg-white rounded-2xl border border-slate-200 shadow-sm p-6 sm:p-8">
             <h2 className="text-lg font-bold text-slate-900 mb-1">Input Setoran Hafalan Santri</h2>
-            <p className="text-xs text-slate-500 mb-6">Pilih mode pencatatan yang paling praktis: Per Halaman Mushaf atau Per Surah & Ayat.</p>
+            <p className="text-xs text-slate-500 mb-6">{PESANTREN_NAME} • Pilih pencatatan Per Halaman Mushaf atau Per Surah & Ayat.</p>
 
             {students.length === 0 ? (
               <div className="p-6 rounded-xl bg-amber-50 border border-amber-200 text-center">
@@ -1097,7 +1113,7 @@ _Musyrif: ${currentUser.name}_`;
 
             {showAddStudent && (
               <form onSubmit={handleAddStudent} className="bg-white p-6 rounded-2xl border border-emerald-200 shadow-sm space-y-4">
-                <h3 className="font-bold text-slate-900 text-sm">Formulir Pendaftaran Santri</h3>
+                <h3 className="font-bold text-slate-900 text-sm">Formulir Pendaftaran Santri — {PESANTREN_NAME}</h3>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <input
                     type="text"
@@ -1227,16 +1243,16 @@ _Musyrif: ${currentUser.name}_`;
           <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
             <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
               <div>
-                <h2 className="font-bold text-slate-900">Rapor & Laporan Wali Santri</h2>
+                <h2 className="font-bold text-slate-900">Rapor & Laporan Wali Santri — {PESANTREN_NAME}</h2>
                 <p className="text-xs text-slate-500">Kirim ringkasan mutaba'ah langsung ke WhatsApp wali santri.</p>
               </div>
               <button
                 onClick={() => {
-                  const blob = new Blob([JSON.stringify({ currentUser, students, records }, null, 2)], { type: 'application/json' });
+                  const blob = new Blob([JSON.stringify({ institution: PESANTREN_NAME, currentUser, students, records }, null, 2)], { type: 'application/json' });
                   const url = URL.createObjectURL(blob);
                   const a = document.createElement('a');
                   a.href = url;
-                  a.download = `backup-mutabaah-${new Date().toISOString().split('T')[0]}.json`;
+                  a.download = `backup-mutabaah-bina-salam-${new Date().toISOString().split('T')[0]}.json`;
                   a.click();
                 }}
                 className="flex items-center gap-2 px-4 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
