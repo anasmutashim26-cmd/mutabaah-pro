@@ -371,15 +371,15 @@ export default function App() {
       notes: ''
     }));
     await persistData(updatedStudents, updatedRecords);
-    setActiveTab('dashboard');
+    setActiveTab('santri');
   };
 
   const formatRecordDetail = (rec) => {
     if (rec.inputMode === 'page') {
       const count = rec.totalPagesSubmitted || (rec.pageTo - rec.pageFrom + 1);
-      return `Juz ${rec.juz} • Halaman ${rec.pageFrom}${rec.pageTo > rec.pageFrom ? `–${rec.pageTo}` : ''} (${count} Hal.)`;
+      return `Juz ${rec.juz} • Hal. ${rec.pageFrom}${rec.pageTo > rec.pageFrom ? `–${rec.pageTo}` : ''} (${count} Hal.)`;
     }
-    return `Juz ${rec.juz} • QS. ${rec.surahName} Ayat ${rec.ayahFrom}–${rec.ayahTo}`;
+    return `Juz ${rec.juz} • QS. ${rec.surahName} (${rec.ayahFrom}–${rec.ayahTo})`;
   };
 
   const handleSendWhatsApp = (student) => {
@@ -779,7 +779,7 @@ _Musyrif: ${currentUser.name}_`;
                     className="px-3.5 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 flex items-center gap-1.5 cursor-pointer"
                   >
                     <UserPlus className="w-4 h-4 text-emerald-700" />
-                    Tambah Santri
+                    Data Santri
                   </button>
                   <button
                     onClick={() => setActiveTab('setoran')}
@@ -1076,7 +1076,7 @@ _Musyrif: ${currentUser.name}_`;
           </div>
         )}
 
-        {/* TAB 3: DATA SANTRI */}
+        {/* TAB 3: DATA SANTRI (FORMAT TABEL KOLOM LENGKAP DENGAN RIWAYAT ZIYADAH & MURAJA'AH) */}
         {activeTab === 'santri' && (
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1180,60 +1180,182 @@ _Musyrif: ${currentUser.name}_`;
               </form>
             )}
 
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {filteredStudents.map((st) => {
-                const pct = Math.min(100, Math.round(((st.completedJuz || 0) / (st.targetJuz || 30)) * 100));
-                return (
-                  <div key={st.id} className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm flex flex-col justify-between">
-                    <div>
-                      <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700">
-                            {st.halaqah}
-                          </span>
-                          <h3 className="font-bold text-slate-900 text-base mt-2">{st.name}</h3>
-                          <p className="text-xs text-slate-400">NIS: {st.nis || '-'}</p>
-                        </div>
-                        <button
-                          onClick={() => handleDeleteStudent(st.id)}
-                          className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
+            {/* TABEL DATA SANTRI + KOLOM RIWAYAT ZIYADAH & MURAJA'AH */}
+            <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
+              <div className="p-4 sm:px-6 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-bold text-slate-900 text-sm sm:text-base">
+                    Rekap Data Santri & Riwayat Hafalan — {PESANTREN_NAME}
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Menampilkan {filteredStudents.length} santri beserta catatan tanggal ziyadah dan muraja'ah.
+                  </p>
+                </div>
+              </div>
 
-                      <div className="mt-4">
-                        <div className="flex justify-between text-xs font-semibold mb-1">
-                          <span className="text-slate-600">Progres Hafalan</span>
-                          <span className="text-emerald-800">{st.completedJuz} / {st.targetJuz} Juz ({pct}%)</span>
-                        </div>
-                        <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
-                          <div className="h-full bg-emerald-700 rounded-full" style={{ width: `${pct}%` }} />
-                        </div>
-                      </div>
-                    </div>
+              {filteredStudents.length === 0 ? (
+                <div className="p-12 text-center">
+                  <Users className="w-10 h-10 text-slate-300 mx-auto mb-3" />
+                  <p className="text-sm font-semibold text-slate-700">Belum ada data santri</p>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Klik tombol "Tambah Santri Baru" untuk mulai mengisi tabel data santri.
+                  </p>
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse min-w-[920px]">
+                    <thead>
+                      <tr className="bg-slate-50/90 border-b border-slate-200 text-[11px] font-bold text-slate-600 uppercase tracking-wider">
+                        <th className="py-3.5 px-4 w-12 text-center">No</th>
+                        <th className="py-3.5 px-4 min-w-[210px]">Data Santri & Capaian</th>
+                        <th className="py-3.5 px-4 min-w-[250px]">Riwayat Ziyadah</th>
+                        <th className="py-3.5 px-4 min-w-[250px]">Riwayat Muraja'ah</th>
+                        <th className="py-3.5 px-4 w-40 text-right">Aksi</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 text-xs sm:text-sm align-top">
+                      {filteredStudents.map((st, index) => {
+                        const pct = Math.min(100, Math.round(((st.completedJuz || 0) / (st.targetJuz || 30)) * 100));
+                        const studentRecs = records.filter((r) => r.studentId === st.id);
+                        const ziyadahList = studentRecs.filter((r) => r.type === 'Ziyadah');
+                        const murajaahList = studentRecs.filter((r) => r.type !== 'Ziyadah');
 
-                    <div className="mt-5 pt-3 border-t border-slate-100 flex items-center justify-between">
-                      <button
-                        onClick={() => {
-                          setSetoranForm({ ...setoranForm, studentId: st.id });
-                          setActiveTab('setoran');
-                        }}
-                        className="text-xs font-semibold text-emerald-800 hover:underline cursor-pointer"
-                      >
-                        + Input Setoran
-                      </button>
-                      <button
-                        onClick={() => handleSendWhatsApp(st)}
-                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-semibold cursor-pointer"
-                      >
-                        <Send className="w-3.5 h-3.5" />
-                        Kirim WA Wali
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
+                        return (
+                          <tr key={st.id} className="hover:bg-slate-50/70 transition">
+                            {/* Kolom Nomor */}
+                            <td className="py-4 px-4 text-center font-semibold text-slate-400">
+                              {index + 1}
+                            </td>
+
+                            {/* Kolom Data Santri & Progres */}
+                            <td className="py-4 px-4 space-y-2">
+                              <div>
+                                <div className="font-bold text-slate-900 text-sm">{st.name}</div>
+                                <div className="flex items-center gap-1.5 flex-wrap mt-1">
+                                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200/70">
+                                    {st.halaqah}
+                                  </span>
+                                  <span className="text-[11px] text-slate-500">
+                                    NIS: {st.nis || '-'}
+                                  </span>
+                                </div>
+                                {st.waliPhone && (
+                                  <div className="text-[11px] text-slate-400 mt-1">
+                                    WA Wali: {st.waliPhone}
+                                  </div>
+                                )}
+                              </div>
+
+                              <div className="pt-1">
+                                <div className="flex justify-between text-[11px] font-semibold mb-1">
+                                  <span className="text-slate-500">Capaian</span>
+                                  <span className="text-emerald-800">{st.completedJuz} / {st.targetJuz} Juz ({pct}%)</span>
+                                </div>
+                                <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                                  <div className="h-full bg-emerald-700 rounded-full" style={{ width: `${pct}%` }} />
+                                </div>
+                              </div>
+                            </td>
+
+                            {/* Kolom Riwayat Ziyadah */}
+                            <td className="py-4 px-4">
+                              {ziyadahList.length === 0 ? (
+                                <span className="text-xs text-slate-400 italic">Belum ada riwayat ziyadah</span>
+                              ) : (
+                                <div className="space-y-2 max-h-44 overflow-y-auto pr-1">
+                                  {ziyadahList.map((rec) => {
+                                    const predObj = PREDIKAT_OPTIONS.find((p) => p.value === rec.predikat) || PREDIKAT_OPTIONS[0];
+                                    return (
+                                      <div key={rec.id} className="p-2 rounded-xl bg-emerald-50/50 border border-emerald-100 text-xs">
+                                        <div className="flex items-center justify-between gap-1 mb-0.5">
+                                          <span className="font-bold text-emerald-900 text-[11px]">{rec.date}</span>
+                                          <span className={`px-1.5 py-0.2 rounded text-[10px] font-semibold border ${predObj.badge}`}>
+                                            {rec.predikat}
+                                          </span>
+                                        </div>
+                                        <div className="text-slate-700 font-medium text-[11px]">
+                                          {formatRecordDetail(rec)}
+                                        </div>
+                                        {rec.notes && (
+                                          <div className="text-[10px] text-slate-500 italic mt-0.5 truncate" title={rec.notes}>
+                                            "{rec.notes}"
+                                          </div>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </td>
+
+                            {/* Kolom Riwayat Muraja'ah */}
+                            <td className="py-4 px-4">
+                              {murajaahList.length === 0 ? (
+                                <span className="text-xs text-slate-400 italic">Belum ada riwayat muraja'ah</span>
+                              ) : (
+                                <div className="space-y-2 max-h-44 overflow-y-auto pr-1">
+                                  {murajaahList.map((rec) => {
+                                    const predObj = PREDIKAT_OPTIONS.find((p) => p.value === rec.predikat) || PREDIKAT_OPTIONS[0];
+                                    return (
+                                      <div key={rec.id} className="p-2 rounded-xl bg-indigo-50/50 border border-indigo-100 text-xs">
+                                        <div className="flex items-center justify-between gap-1 mb-0.5">
+                                          <span className="font-bold text-indigo-900 text-[11px]">{rec.date}</span>
+                                          <span className={`px-1.5 py-0.2 rounded text-[10px] font-semibold border ${predObj.badge}`}>
+                                            {rec.predikat}
+                                          </span>
+                                        </div>
+                                        <div className="text-slate-700 font-medium text-[11px]">
+                                          {formatRecordDetail(rec)}
+                                        </div>
+                                        {rec.notes && (
+                                          <div className="text-[10px] text-slate-500 italic mt-0.5 truncate" title={rec.notes}>
+                                            "{rec.notes}"
+                                          </div>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </td>
+
+                            {/* Kolom Aksi */}
+                            <td className="py-4 px-4 text-right">
+                              <div className="flex flex-col items-end gap-1.5">
+                                <button
+                                  onClick={() => {
+                                    setSetoranForm({ ...setoranForm, studentId: st.id });
+                                    setActiveTab('setoran');
+                                  }}
+                                  className="w-full justify-center inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-800 hover:bg-emerald-900 text-white text-[11px] font-semibold cursor-pointer"
+                                >
+                                  <Plus className="w-3.5 h-3.5" />
+                                  Setoran
+                                </button>
+                                <button
+                                  onClick={() => handleSendWhatsApp(st)}
+                                  className="w-full justify-center inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-semibold cursor-pointer"
+                                >
+                                  <Send className="w-3 h-3" />
+                                  WA Wali
+                                </button>
+                                <button
+                                  onClick={() => handleDeleteStudent(st.id)}
+                                  title="Hapus Santri"
+                                  className="inline-flex items-center gap-1 px-2 py-1 text-slate-400 hover:text-rose-600 text-[11px] cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  Hapus
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           </div>
         )}
