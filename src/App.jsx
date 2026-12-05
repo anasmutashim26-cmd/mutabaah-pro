@@ -25,12 +25,30 @@ const PREDIKAT_OPTIONS = [
   { label: 'Maqbul (Perlu Muraja\'ah)', value: 'Maqbul', badge: 'bg-rose-100 text-rose-800 border-rose-200' },
 ];
 
+// Gabungkan daftar akun lokal & cloud tanpa duplikat berdasarkan email
+function mergeUsersLists(localUsers = [], cloudUsers = []) {
+  const map = new Map();
+  [...cloudUsers, ...localUsers].forEach((u) => {
+    if (u && u.email) {
+      const cleanEmail = u.email.toLowerCase().trim();
+      map.set(cleanEmail, {
+        ...u,
+        email: cleanEmail,
+        institution: u.institution || PESANTREN_NAME
+      });
+    }
+  });
+  return Array.from(map.values());
+}
+
 export default function App() {
-  // --- STATE AUTENTIKASI LOKAL (REGISTER / LOGIN) ---
+  // --- STATE AUTENTIKASI LOKAL & CLOUD (REGISTER / LOGIN) ---
   const [currentUser, setCurrentUser] = useState(null);
   const [authMode, setAuthMode] = useState('login'); // 'login' | 'register'
   const [showPassword, setShowPassword] = useState(false);
   const [authError, setAuthError] = useState('');
+  const [authSuccess, setAuthSuccess] = useState('');
+  const [isRecoveringAuth, setIsRecoveringAuth] = useState(false);
   const [authForm, setAuthForm] = useState({
     name: '',
     institution: PESANTREN_NAME,
@@ -84,12 +102,20 @@ export default function App() {
 
   // Cek sesi login saat pertama kali dibuka
   useEffect(() => {
-    const savedSession = localStorage.getItem('mutabaah_active_session');
-    if (savedSession) {
-      const parsedUser = JSON.parse(savedSession);
-      const updatedUser = { ...parsedUser, institution: parsedUser.institution || PESANTREN_NAME };
-      setCurrentUser(updatedUser);
-      loadLocalUserData(updatedUser.email);
+    try {
+      const savedSession = localStorage.getItem('mutabaah_active_session');
+      if (savedSession) {
+        const parsedUser = JSON.parse(savedSession);
+        const updatedUser = {
+          ...parsedUser,
+          email: (parsedUser.email || '').toLowerCase().trim(),
+          institution: parsedUser.institution || PESANTREN_NAME
+        };
+        setCurrentUser(updatedUser);
+        loadLocalUserData(updatedUser.email);
+      }
+    } catch (e) {
+      console.error('Gagal membaca sesi lokal:', e);
     }
   }, []);
 
@@ -109,15 +135,32 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [currentUser, students, records]);
 
-  const getStorageKey = (email) => `mutabaah_data_${email.toLowerCase().trim()}`;
+  const getStorageKey = (email) => `mutabaah_data_${(email || '').toLowerCase().trim()}`;
+
+  const getLocalUsers = () => {
+    try {
+      return JSON.parse(localStorage.getItem('mutabaah_registered_users') || '[]');
+    } catch {
+      return [];
+    }
+  };
+
+  const saveLocalUsers = (users) => {
+    localStorage.setItem('mutabaah_registered_users', JSON.stringify(users));
+  };
 
   const loadLocalUserData = (email) => {
-    const raw = localStorage.getItem(getStorageKey(email));
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      setStudents(parsed.students || []);
-      setRecords(parsed.records || []);
-    } else {
+    try {
+      const raw = localStorage.getItem(getStorageKey(email));
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        setStudents(parsed.students || []);
+        setRecords(parsed.records || []);
+      } else {
+        setStudents([]);
+        setRecords([]);
+      }
+    } catch {
       setStudents([]);
       setRecords([]);
     }
@@ -126,11 +169,14 @@ export default function App() {
   const persistData = async (updatedStudents, updatedRecords) => {
     if (!currentUser) return;
     const institutionLabel = currentUser.institution || PESANTREN_NAME;
+    const localUsers = getLocalUsers();
+
     const payload = {
       institution: institutionLabel,
       musyrif: currentUser.name,
       email: currentUser.email,
       updatedAt: new Date().toISOString(),
+      users: localUsers,
       students: updatedStudents,
       records: updatedRecords
     };
@@ -140,7 +186,18 @@ export default function App() {
     if (driveToken && driveFileId) {
       try {
         setSyncStatus('syncing');
-        await saveDatabaseToDrive(driveToken, driveFileId, payload);
+        // Tarik dulu versi terbaru agar daftar users & pengawasanKepsek dari Drive tetap utuh
+        const latestCloud = await loadDatabaseFromDrive(driveToken, driveFileId);
+        const mergedUsers = mergeUsersLists(localUsers, latestCloud?.users || []);
+        saveLocalUsers(mergedUsers);
+
+        const finalPayload = {
+          ...(latestCloud || {}),
+          ...payload,
+          users: mergedUsers
+        };
+
+        await saveDatabaseToDrive(driveToken, driveFileId, finalPayload);
         setSyncStatus('synced');
         setLastSynced(new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }));
       } catch (err) {
@@ -150,25 +207,102 @@ export default function App() {
     }
   };
 
+  // --- HANDLER PULIHKAN AKUN DARI GOOGLE DRIVE (SAAT BUKA DI PROFIL/PERANGKAT BARU) ---
+  const handleRecoverUsersFromDrive = () => {
+    setAuthError('');
+    setAuthSuccess('');
+    if (!GOOGLE_CLIENT_ID) {
+      setAuthError('VITE_GOOGLE_CLIENT_ID belum diatur di Vercel.');
+      return;
+    }
+    if (!window.google || !window.google.accounts || !window.google.accounts.oauth2) {
+      setAuthError('Layanan Google sedang dimuat, tunggu 2 detik lalu klik lagi.');
+      return;
+    }
+
+    setIsRecoveringAuth(true);
+    const recoverClient = window.google.accounts.oauth2.initTokenClient({
+      client_id: GOOGLE_CLIENT_ID,
+      scope: 'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile',
+      callback: async (tokenResponse) => {
+        try {
+          if (!tokenResponse || !tokenResponse.access_token) {
+            setIsRecoveringAuth(false);
+            return;
+          }
+          const existingFile = await findDatabaseFile(tokenResponse.access_token);
+          if (!existingFile) {
+            setAuthError('Database mutabaah belum ditemukan di Google Drive akun tersebut. Silakan klik "Daftar Baru".');
+            setIsRecoveringAuth(false);
+            return;
+          }
+
+          const cloudData = await loadDatabaseFromDrive(tokenResponse.access_token, existingFile.id);
+          const cloudUsers = cloudData?.users || [];
+
+          // Jika file lama belum punya array users tetapi punya email & musyrif di root, buatkan entri pemulihan
+          if (cloudUsers.length === 0 && cloudData?.email) {
+            setAuthError(
+              `Ditemukan database milik ${cloudData.email}, namun password belum dicadangkan ke Drive. Silakan daftar ulang di tab "Daftar Baru" dengan email tersebut—data santri akan otomatis ditarik saat Drive dihubungkan.`
+            );
+            setIsRecoveringAuth(false);
+            return;
+          }
+
+          const merged = mergeUsersLists(getLocalUsers(), cloudUsers);
+          saveLocalUsers(merged);
+
+          // Simpan juga cache data santri & setoran per email yang dipulihkan
+          merged.forEach((u) => {
+            localStorage.setItem(
+              getStorageKey(u.email),
+              JSON.stringify({
+                institution: cloudData.institution || PESANTREN_NAME,
+                musyrif: u.name,
+                email: u.email,
+                students: cloudData.students || [],
+                records: cloudData.records || []
+              })
+            );
+          });
+
+          setAuthSuccess(`Berhasil memulihkan ${merged.length} akun dari Google Drive! Silakan masukkan email & kata sandi Anda untuk masuk.`);
+          if (merged.length === 1) {
+            setAuthForm((prev) => ({ ...prev, email: merged[0].email }));
+          }
+        } catch (err) {
+          console.error(err);
+          setAuthError('Gagal membaca akun dari Google Drive. Pastikan izin akses dicentang.');
+        } finally {
+          setIsRecoveringAuth(false);
+        }
+      }
+    });
+
+    recoverClient.requestAccessToken({ prompt: 'select_account' });
+  };
+
   // --- HANDLER REGISTER & LOGIN ---
   const handleAuthSubmit = (e) => {
     e.preventDefault();
     setAuthError('');
+    setAuthSuccess('');
 
-    const usersList = JSON.parse(localStorage.getItem('mutabaah_registered_users') || '[]');
+    const usersList = getLocalUsers();
     const cleanEmail = authForm.email.toLowerCase().trim();
+    const cleanPassword = authForm.password.trim();
 
     if (authMode === 'register') {
-      if (!authForm.name.trim() || !cleanEmail || !authForm.password) {
+      if (!authForm.name.trim() || !cleanEmail || !cleanPassword) {
         setAuthError('Harap lengkapi seluruh kolom pendaftaran.');
         return;
       }
-      if (authForm.password.length < 6) {
+      if (cleanPassword.length < 6) {
         setAuthError('Kata sandi minimal 6 karakter.');
         return;
       }
-      if (usersList.some((u) => u.email === cleanEmail)) {
-        setAuthError('Email ini sudah terdaftar. Silakan masuk (Login).');
+      if (usersList.some((u) => u.email.toLowerCase().trim() === cleanEmail)) {
+        setAuthError('Email ini sudah terdaftar di perangkat ini. Silakan klik tab "Masuk Akun".');
         return;
       }
 
@@ -177,25 +311,38 @@ export default function App() {
         name: authForm.name.trim(),
         institution: authForm.institution.trim() || PESANTREN_NAME,
         email: cleanEmail,
-        password: authForm.password
+        password: cleanPassword
       };
 
-      localStorage.setItem('mutabaah_registered_users', JSON.stringify([...usersList, newUser]));
+      const updatedUsers = [...usersList, newUser];
+      saveLocalUsers(updatedUsers);
       localStorage.setItem('mutabaah_active_session', JSON.stringify(newUser));
       setCurrentUser(newUser);
       setStudents([]);
       setRecords([]);
     } else {
-      const matched = usersList.find(
-        (u) => u.email === cleanEmail && u.password === authForm.password
-      );
-      if (!matched) {
-        setAuthError('Email atau kata sandi tidak sesuai.');
+      if (!cleanEmail || !cleanPassword) {
+        setAuthError('Masukkan alamat email dan kata sandi.');
         return;
       }
+
+      const userByEmail = usersList.find((u) => u.email.toLowerCase().trim() === cleanEmail);
+      if (!userByEmail) {
+        setAuthError(
+          'Email belum terdaftar di browser/profil Chrome ini. Klik "Pulihkan Akun dari Google Drive" di bawah jika sudah pernah daftar di perangkat lain, atau klik "Daftar Baru".'
+        );
+        return;
+      }
+
+      if ((userByEmail.password || '').trim() !== cleanPassword) {
+        setAuthError('Kata sandi salah. Periksa kembali huruf besar/kecil kata sandi Anda.');
+        return;
+      }
+
       const userWithInstitution = {
-        ...matched,
-        institution: matched.institution || PESANTREN_NAME
+        ...userByEmail,
+        email: cleanEmail,
+        institution: userByEmail.institution || PESANTREN_NAME
       };
       localStorage.setItem('mutabaah_active_session', JSON.stringify(userWithInstitution));
       setCurrentUser(userWithInstitution);
@@ -210,6 +357,8 @@ export default function App() {
     setDriveUser(null);
     setDriveFileId(null);
     setSyncStatus('disconnected');
+    setAuthError('');
+    setAuthSuccess('');
     setAuthForm({ name: '', institution: PESANTREN_NAME, email: '', password: '' });
   };
 
@@ -220,7 +369,7 @@ export default function App() {
       return;
     }
     if (tokenClient) {
-      tokenClient.requestAccessToken({ prompt: 'consent' });
+      tokenClient.requestAccessToken({ prompt: 'consent select_account' });
     } else {
       alert('Layanan Google Identity sedang dimuat, coba klik sekali lagi.');
     }
@@ -235,21 +384,35 @@ export default function App() {
       setDriveUser(profile);
 
       const institutionLabel = currentUser.institution || PESANTREN_NAME;
+      const localUsers = getLocalUsers();
       const existingFile = await findDatabaseFile(accessToken);
+
       if (existingFile) {
         setDriveFileId(existingFile.id);
         const cloudData = await loadDatabaseFromDrive(accessToken, existingFile.id);
+        const mergedUsers = mergeUsersLists(localUsers, cloudData?.users || []);
+        saveLocalUsers(mergedUsers);
 
         if (students.length === 0 && records.length === 0 && (cloudData.students?.length > 0 || cloudData.records?.length > 0)) {
           setStudents(cloudData.students || []);
           setRecords(cloudData.records || []);
-          localStorage.setItem(getStorageKey(currentUser.email), JSON.stringify(cloudData));
+          localStorage.setItem(
+            getStorageKey(currentUser.email),
+            JSON.stringify({ ...cloudData, users: mergedUsers })
+          );
+          // Pastikan daftar users terbaru juga tersimpan balik ke Drive
+          await saveDatabaseToDrive(accessToken, existingFile.id, {
+            ...cloudData,
+            users: mergedUsers
+          });
         } else {
           await saveDatabaseToDrive(accessToken, existingFile.id, {
+            ...(cloudData || {}),
             institution: institutionLabel,
             musyrif: currentUser.name,
             email: currentUser.email,
             updatedAt: new Date().toISOString(),
+            users: mergedUsers,
             students,
             records
           });
@@ -260,6 +423,7 @@ export default function App() {
           musyrif: currentUser.name,
           email: currentUser.email,
           updatedAt: new Date().toISOString(),
+          users: localUsers,
           students,
           records
         });
@@ -505,7 +669,7 @@ _Musyrif: ${currentUser.name}_`;
               <div className="grid grid-cols-2 p-1 bg-slate-100 rounded-xl mb-8">
                 <button
                   type="button"
-                  onClick={() => { setAuthMode('login'); setAuthError(''); }}
+                  onClick={() => { setAuthMode('login'); setAuthError(''); setAuthSuccess(''); }}
                   className={`py-2.5 text-sm font-semibold rounded-lg transition-all cursor-pointer ${
                     authMode === 'login'
                       ? 'bg-white text-emerald-900 shadow-sm'
@@ -516,7 +680,7 @@ _Musyrif: ${currentUser.name}_`;
                 </button>
                 <button
                   type="button"
-                  onClick={() => { setAuthMode('register'); setAuthError(''); }}
+                  onClick={() => { setAuthMode('register'); setAuthError(''); setAuthSuccess(''); }}
                   className={`py-2.5 text-sm font-semibold rounded-lg transition-all cursor-pointer ${
                     authMode === 'register'
                       ? 'bg-white text-emerald-900 shadow-sm'
@@ -542,8 +706,14 @@ _Musyrif: ${currentUser.name}_`;
               </div>
 
               {authError && (
-                <div className="mb-5 p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium">
+                <div className="mb-5 p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium leading-relaxed">
                   {authError}
+                </div>
+              )}
+
+              {authSuccess && (
+                <div className="mb-5 p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-medium leading-relaxed">
+                  {authSuccess}
                 </div>
               )}
 
@@ -634,6 +804,25 @@ _Musyrif: ${currentUser.name}_`;
                   <ChevronRight className="w-4 h-4" />
                 </button>
               </form>
+
+              {authMode === 'login' && (
+                <div className="mt-5 pt-4 border-t border-slate-100 text-center">
+                  <p className="text-[11px] text-slate-400 mb-2">
+                    Membuka di laptop/HP/profil Chrome baru?
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleRecoverUsersFromDrive}
+                    disabled={isRecoveringAuth}
+                    className="w-full py-2.5 px-4 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 text-xs font-semibold flex items-center justify-center gap-2 transition cursor-pointer"
+                  >
+                    <Cloud className="w-4 h-4 text-amber-600" />
+                    <span>
+                      {isRecoveringAuth ? 'Memulihkan Akun...' : 'Pulihkan Akun dari Google Drive'}
+                    </span>
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -681,7 +870,11 @@ _Musyrif: ${currentUser.name}_`;
                 <span className="sm:hidden">Sync Drive</span>
               </button>
             ) : (
-              <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-900/90 border border-emerald-700/70 text-xs">
+              <button
+                onClick={triggerConnectDrive}
+                title="Klik untuk ganti akun Google Drive atau sinkronisasi ulang"
+                className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-emerald-900/90 hover:bg-emerald-800 border border-emerald-700/70 text-xs cursor-pointer"
+              >
                 {syncStatus === 'syncing' ? (
                   <>
                     <RefreshCw className="w-3.5 h-3.5 text-amber-400 animate-spin" />
@@ -695,7 +888,7 @@ _Musyrif: ${currentUser.name}_`;
                     </span>
                   </>
                 )}
-              </div>
+              </button>
             )}
 
             <button
@@ -983,445 +1176,4 @@ _Musyrif: ${currentUser.name}_`;
                       <div>
                         <label className="block text-xs font-semibold text-slate-700 mb-1">Juz</label>
                         <select
-                          value={setoranForm.juz}
-                          onChange={(e) => setSetoranForm({ ...setoranForm, juz: Number(e.target.value) })}
-                          className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-sm"
-                        >
-                          {Array.from({ length: 30 }, (_, i) => i + 1).map((j) => (
-                            <option key={j} value={j}>Juz {j}</option>
-                          ))}
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-700 mb-1">Surah</label>
-                        <select
-                          value={setoranForm.surahNumber}
-                          onChange={(e) => setSetoranForm({ ...setoranForm, surahNumber: Number(e.target.value), ayahFrom: 1, ayahTo: 5 })}
-                          className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-sm"
-                        >
-                          {QURAN_SURAHS.map((s) => (
-                            <option key={s.number} value={s.number}>
-                              {s.number}. {s.name}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-700 mb-1">Dari Ayat</label>
-                        <input
-                          type="number"
-                          min={1}
-                          max={selectedSurahObj.verses}
-                          required
-                          value={setoranForm.ayahFrom}
-                          onChange={(e) => setSetoranForm({ ...setoranForm, ayahFrom: Number(e.target.value) })}
-                          className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-sm"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-700 mb-1">Sampai ({selectedSurahObj.verses})</label>
-                        <input
-                          type="number"
-                          min={setoranForm.ayahFrom}
-                          max={selectedSurahObj.verses}
-                          required
-                          value={setoranForm.ayahTo}
-                          onChange={(e) => setSetoranForm({ ...setoranForm, ayahTo: Number(e.target.value) })}
-                          className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-sm"
-                        />
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">Predikat Kelancaran & Tajwid</label>
-                  <div className="grid grid-cols-2 gap-2.5">
-                    {PREDIKAT_OPTIONS.map((p) => (
-                      <button
-                        type="button"
-                        key={p.value}
-                        onClick={() => setSetoranForm({ ...setoranForm, predikat: p.value })}
-                        className={`p-2.5 rounded-xl border text-left text-xs font-semibold transition cursor-pointer ${
-                          setoranForm.predikat === p.value
-                            ? 'border-emerald-700 bg-emerald-50 text-emerald-900 ring-1 ring-emerald-700'
-                            : 'border-slate-200 text-slate-600 hover:bg-slate-50'
-                        }`}
-                      >
-                        {p.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">Catatan Tajwid / Makhraj (Opsional)</label>
-                  <textarea
-                    rows={2}
-                    placeholder="Contoh: Lancar, perhatikan mad wajib muttashil di baris ke-4..."
-                    value={setoranForm.notes}
-                    onChange={(e) => setSetoranForm({ ...setoranForm, notes: e.target.value })}
-                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-emerald-600 focus:outline-none"
-                  />
-                </div>
-
-                <button
-                  type="submit"
-                  className="w-full py-3 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white font-semibold text-sm shadow-md transition cursor-pointer"
-                >
-                  Simpan Setoran Mutaba'ah
-                </button>
-              </form>
-            )}
-          </div>
-        )}
-
-        {/* TAB 3: DATA SANTRI (FORMAT TABEL KOLOM LENGKAP DENGAN RIWAYAT ZIYADAH & MURAJA'AH) */}
-        {activeTab === 'santri' && (
-          <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2 flex-1 min-w-[240px]">
-                <div className="relative flex-1 max-w-xs">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
-                  <input
-                    type="text"
-                    placeholder="Cari nama santri / NIS..."
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    className="w-full pl-9 pr-3 py-2 bg-white border border-slate-200 rounded-xl text-sm"
-                  />
-                </div>
-                <select
-                  value={selectedHalaqah}
-                  onChange={(e) => setSelectedHalaqah(e.target.value)}
-                  className="px-3 py-2 bg-white border border-slate-200 rounded-xl text-sm"
-                >
-                  {halaqahList.map((h) => (
-                    <option key={h} value={h}>{h}</option>
-                  ))}
-                </select>
-              </div>
-
-              <button
-                onClick={() => setShowAddStudent(!showAddStudent)}
-                className="px-4 py-2.5 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white text-xs font-semibold flex items-center gap-2 shadow-sm cursor-pointer"
-              >
-                <UserPlus className="w-4 h-4" />
-                {showAddStudent ? 'Tutup Form' : 'Tambah Santri Baru'}
-              </button>
-            </div>
-
-            {showAddStudent && (
-              <form onSubmit={handleAddStudent} className="bg-white p-6 rounded-2xl border border-emerald-200 shadow-sm space-y-4">
-                <h3 className="font-bold text-slate-900 text-sm">Formulir Pendaftaran Santri — {PESANTREN_NAME}</h3>
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  <input
-                    type="text"
-                    required
-                    placeholder="Nama Lengkap Santri *"
-                    value={newStudent.name}
-                    onChange={(e) => setNewStudent({ ...newStudent, name: e.target.value })}
-                    className="px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm"
-                  />
-                  <input
-                    type="text"
-                    placeholder="NIS / ID Santri"
-                    value={newStudent.nis}
-                    onChange={(e) => setNewStudent({ ...newStudent, nis: e.target.value })}
-                    className="px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm"
-                  />
-                  <input
-                    type="text"
-                    placeholder="Kelompok Halaqah"
-                    value={newStudent.halaqah}
-                    onChange={(e) => setNewStudent({ ...newStudent, halaqah: e.target.value })}
-                    className="px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm"
-                  />
-                  <div>
-                    <label className="text-[11px] text-slate-500">Juz Terkumpul Saat Ini</label>
-                    <input
-                      type="number"
-                      step="0.5"
-                      min={0}
-                      max={30}
-                      value={newStudent.completedJuz}
-                      onChange={(e) => setNewStudent({ ...newStudent, completedJuz: e.target.value })}
-                      className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[11px] text-slate-500">Target Juz</label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={30}
-                      value={newStudent.targetJuz}
-                      onChange={(e) => setNewStudent({ ...newStudent, targetJuz: e.target.value })}
-                      className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[11px] text-slate-500">No. WhatsApp Wali (08...)</label>
-                    <input
-                      type="tel"
-                      placeholder="081234567890"
-                      value={newStudent.waliPhone}
-                      onChange={(e) => setNewStudent({ ...newStudent, waliPhone: e.target.value })}
-                      className="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm"
-                    />
-                  </div>
-                </div>
-                <button
-                  type="submit"
-                  className="px-5 py-2.5 rounded-xl bg-emerald-800 text-white text-xs font-semibold cursor-pointer"
-                >
-                  Simpan Data Santri
-                </button>
-              </form>
-            )}
-
-            {/* TABEL DATA SANTRI + KOLOM RIWAYAT ZIYADAH & MURAJA'AH */}
-            <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm overflow-hidden">
-              <div className="p-4 sm:px-6 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h3 className="font-bold text-slate-900 text-sm sm:text-base">
-                    Rekap Data Santri & Riwayat Hafalan — {PESANTREN_NAME}
-                  </h3>
-                  <p className="text-xs text-slate-500">
-                    Menampilkan {filteredStudents.length} santri beserta catatan tanggal ziyadah dan muraja'ah.
-                  </p>
-                </div>
-              </div>
-
-              {filteredStudents.length === 0 ? (
-                <div className="p-12 text-center">
-                  <Users className="w-10 h-10 text-slate-300 mx-auto mb-3" />
-                  <p className="text-sm font-semibold text-slate-700">Belum ada data santri</p>
-                  <p className="text-xs text-slate-400 mt-1">
-                    Klik tombol "Tambah Santri Baru" untuk mulai mengisi tabel data santri.
-                  </p>
-                </div>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse min-w-[920px]">
-                    <thead>
-                      <tr className="bg-slate-50/90 border-b border-slate-200 text-[11px] font-bold text-slate-600 uppercase tracking-wider">
-                        <th className="py-3.5 px-4 w-12 text-center">No</th>
-                        <th className="py-3.5 px-4 min-w-[210px]">Data Santri & Capaian</th>
-                        <th className="py-3.5 px-4 min-w-[250px]">Riwayat Ziyadah</th>
-                        <th className="py-3.5 px-4 min-w-[250px]">Riwayat Muraja'ah</th>
-                        <th className="py-3.5 px-4 w-40 text-right">Aksi</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 text-xs sm:text-sm align-top">
-                      {filteredStudents.map((st, index) => {
-                        const pct = Math.min(100, Math.round(((st.completedJuz || 0) / (st.targetJuz || 30)) * 100));
-                        const studentRecs = records.filter((r) => r.studentId === st.id);
-                        const ziyadahList = studentRecs.filter((r) => r.type === 'Ziyadah');
-                        const murajaahList = studentRecs.filter((r) => r.type !== 'Ziyadah');
-
-                        return (
-                          <tr key={st.id} className="hover:bg-slate-50/70 transition">
-                            {/* Kolom Nomor */}
-                            <td className="py-4 px-4 text-center font-semibold text-slate-400">
-                              {index + 1}
-                            </td>
-
-                            {/* Kolom Data Santri & Progres */}
-                            <td className="py-4 px-4 space-y-2">
-                              <div>
-                                <div className="font-bold text-slate-900 text-sm">{st.name}</div>
-                                <div className="flex items-center gap-1.5 flex-wrap mt-1">
-                                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200/70">
-                                    {st.halaqah}
-                                  </span>
-                                  <span className="text-[11px] text-slate-500">
-                                    NIS: {st.nis || '-'}
-                                  </span>
-                                </div>
-                                {st.waliPhone && (
-                                  <div className="text-[11px] text-slate-400 mt-1">
-                                    WA Wali: {st.waliPhone}
-                                  </div>
-                                )}
-                              </div>
-
-                              <div className="pt-1">
-                                <div className="flex justify-between text-[11px] font-semibold mb-1">
-                                  <span className="text-slate-500">Capaian</span>
-                                  <span className="text-emerald-800">{st.completedJuz} / {st.targetJuz} Juz ({pct}%)</span>
-                                </div>
-                                <div className="w-full h-1.5 bg-slate-100 rounded-full overflow-hidden">
-                                  <div className="h-full bg-emerald-700 rounded-full" style={{ width: `${pct}%` }} />
-                                </div>
-                              </div>
-                            </td>
-
-                            {/* Kolom Riwayat Ziyadah */}
-                            <td className="py-4 px-4">
-                              {ziyadahList.length === 0 ? (
-                                <span className="text-xs text-slate-400 italic">Belum ada riwayat ziyadah</span>
-                              ) : (
-                                <div className="space-y-2 max-h-44 overflow-y-auto pr-1">
-                                  {ziyadahList.map((rec) => {
-                                    const predObj = PREDIKAT_OPTIONS.find((p) => p.value === rec.predikat) || PREDIKAT_OPTIONS[0];
-                                    return (
-                                      <div key={rec.id} className="p-2 rounded-xl bg-emerald-50/50 border border-emerald-100 text-xs">
-                                        <div className="flex items-center justify-between gap-1 mb-0.5">
-                                          <span className="font-bold text-emerald-900 text-[11px]">{rec.date}</span>
-                                          <span className={`px-1.5 py-0.2 rounded text-[10px] font-semibold border ${predObj.badge}`}>
-                                            {rec.predikat}
-                                          </span>
-                                        </div>
-                                        <div className="text-slate-700 font-medium text-[11px]">
-                                          {formatRecordDetail(rec)}
-                                        </div>
-                                        {rec.notes && (
-                                          <div className="text-[10px] text-slate-500 italic mt-0.5 truncate" title={rec.notes}>
-                                            "{rec.notes}"
-                                          </div>
-                                        )}
-                                      </div>
-                                    );
-                                  })}
-                                </div>
-                              )}
-                            </td>
-
-                            {/* Kolom Riwayat Muraja'ah */}
-                            <td className="py-4 px-4">
-                              {murajaahList.length === 0 ? (
-                                <span className="text-xs text-slate-400 italic">Belum ada riwayat muraja'ah</span>
-                              ) : (
-                                <div className="space-y-2 max-h-44 overflow-y-auto pr-1">
-                                  {murajaahList.map((rec) => {
-                                    const predObj = PREDIKAT_OPTIONS.find((p) => p.value === rec.predikat) || PREDIKAT_OPTIONS[0];
-                                    return (
-                                      <div key={rec.id} className="p-2 rounded-xl bg-indigo-50/50 border border-indigo-100 text-xs">
-                                        <div className="flex items-center justify-between gap-1 mb-0.5">
-                                          <span className="font-bold text-indigo-900 text-[11px]">{rec.date}</span>
-                                          <span className={`px-1.5 py-0.2 rounded text-[10px] font-semibold border ${predObj.badge}`}>
-                                            {rec.predikat}
-                                          </span>
-                                        </div>
-                                        <div className="text-slate-700 font-medium text-[11px]">
-                                          {formatRecordDetail(rec)}
-                                        </div>
-                                        {rec.notes && (
-                                          <div className="text-[10px] text-slate-500 italic mt-0.5 truncate" title={rec.notes}>
-                                            "{rec.notes}"
-                                          </div>
-                                        )}
-                                      </div>
-                                    );
-                                  })}
-                                </div>
-                              )}
-                            </td>
-
-                            {/* Kolom Aksi */}
-                            <td className="py-4 px-4 text-right">
-                              <div className="flex flex-col items-end gap-1.5">
-                                <button
-                                  onClick={() => {
-                                    setSetoranForm({ ...setoranForm, studentId: st.id });
-                                    setActiveTab('setoran');
-                                  }}
-                                  className="w-full justify-center inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-800 hover:bg-emerald-900 text-white text-[11px] font-semibold cursor-pointer"
-                                >
-                                  <Plus className="w-3.5 h-3.5" />
-                                  Setoran
-                                </button>
-                                <button
-                                  onClick={() => handleSendWhatsApp(st)}
-                                  className="w-full justify-center inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-semibold cursor-pointer"
-                                >
-                                  <Send className="w-3 h-3" />
-                                  WA Wali
-                                </button>
-                                <button
-                                  onClick={() => handleDeleteStudent(st.id)}
-                                  title="Hapus Santri"
-                                  className="inline-flex items-center gap-1 px-2 py-1 text-slate-400 hover:text-rose-600 text-[11px] cursor-pointer"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                  Hapus
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* TAB 4: RAPOR & EKSPOR */}
-        {activeTab === 'laporan' && (
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6">
-            <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
-              <div>
-                <h2 className="font-bold text-slate-900">Rapor & Laporan Wali Santri — {PESANTREN_NAME}</h2>
-                <p className="text-xs text-slate-500">Kirim ringkasan mutaba'ah langsung ke WhatsApp wali santri.</p>
-              </div>
-              <button
-                onClick={() => {
-                  const blob = new Blob([JSON.stringify({ institution: PESANTREN_NAME, currentUser, students, records }, null, 2)], { type: 'application/json' });
-                  const url = URL.createObjectURL(blob);
-                  const a = document.createElement('a');
-                  a.href = url;
-                  a.download = `backup-mutabaah-bina-salam-${new Date().toISOString().split('T')[0]}.json`;
-                  a.click();
-                }}
-                className="flex items-center gap-2 px-4 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
-              >
-                <Download className="w-4 h-4" />
-                Unduh Backup JSON
-              </button>
-            </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
-                <thead>
-                  <tr className="border-b border-slate-200 text-xs font-semibold text-slate-500 uppercase">
-                    <th className="py-3 px-4">Nama Santri</th>
-                    <th className="py-3 px-4">Halaqah</th>
-                    <th className="py-3 px-4">Capaian</th>
-                    <th className="py-3 px-4">Total Setoran</th>
-                    <th className="py-3 px-4 text-right">Aksi</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 text-sm">
-                  {students.map((st) => {
-                    const totalRec = records.filter((r) => r.studentId === st.id).length;
-                    return (
-                      <tr key={st.id} className="hover:bg-slate-50">
-                        <td className="py-3.5 px-4 font-semibold text-slate-900">{st.name}</td>
-                        <td className="py-3.5 px-4 text-slate-600">{st.halaqah}</td>
-                        <td className="py-3.5 px-4 font-semibold text-emerald-800">{st.completedJuz} / {st.targetJuz} Juz</td>
-                        <td className="py-3.5 px-4 text-slate-600">{totalRec} kali</td>
-                        <td className="py-3.5 px-4 text-right">
-                          <button
-                            onClick={() => handleSendWhatsApp(st)}
-                            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white text-xs font-semibold cursor-pointer"
-                          >
-                            <Send className="w-3.5 h-3.5" />
-                            Kirim Rapor WA
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
-      </main>
-    </div>
-  );
-}
+                          value={setoranForm
